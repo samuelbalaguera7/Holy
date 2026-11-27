@@ -1,0 +1,246 @@
+import '../../../models/enums.dart';
+import 'content.drift';
+
+-- =====================================================================
+--  DATOS DEL USUARIO
+--  Todo lo que está en este archivo se incluye en el respaldo (etapa 8).
+--  Referencias al contenido fijo: SIEMPRE por ids estables
+--  (books.id 1..66 y verses.id LLCCCVVV).
+-- =====================================================================
+
+-- Secciones de notas: 66 fijas (una por libro) + las que cree el usuario.
+--   type = 'book'   -> book_id obligatorio, name NULL (el nombre sale de books)
+--   type = 'custom' -> book_id NULL, name obligatorio
+-- book_id es UNIQUE: un solo libro por sección. SQLite permite varios NULL,
+-- así que las secciones personalizadas no chocan entre sí.
+CREATE TABLE sections (
+  id          INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+  type        ENUMNAME(SectionType) NOT NULL,
+  name        TEXT,
+  book_id     INTEGER UNIQUE REFERENCES books (id),
+  created_at  DATETIME NOT NULL,
+  CHECK (
+    (type = 'book'   AND book_id IS NOT NULL AND name IS NULL) OR
+    (type = 'custom' AND book_id IS NULL     AND name IS NOT NULL)
+  )
+) AS Section;
+
+-- Las secciones de libros no se pueden borrar, ni siquiera por un error
+-- de código. (Al restaurar un respaldo se conservan y se reasignan).
+CREATE TRIGGER trg_sections_protect_books
+BEFORE DELETE ON sections
+WHEN OLD.type = 'book'
+BEGIN
+  SELECT RAISE(ABORT, 'Las secciones de libros no se pueden eliminar');
+END;
+
+-- Notas. Al borrar una sección personalizada se borran sus notas
+-- (la UI pide confirmación antes).
+CREATE TABLE notes (
+  id                INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+  section_id        INTEGER NOT NULL REFERENCES sections (id) ON DELETE CASCADE,
+  title             TEXT NOT NULL,
+  -- Autor del mensaje (solo notas personales; vacío = sin autor).
+  author            TEXT NOT NULL DEFAULT '',
+  content_markdown  TEXT NOT NULL DEFAULT '',
+  created_at        DATETIME NOT NULL,
+  updated_at        DATETIME NOT NULL
+) AS Note;
+
+-- Listar notas de una sección ordenadas por creación o por modificación.
+CREATE INDEX idx_notes_section_created ON notes (section_id, created_at);
+CREATE INDEX idx_notes_section_updated ON notes (section_id, updated_at);
+
+-- Referencias bíblicas de una nota (0..N por nota).
+-- Reglas: no hay versículo sin capítulo; el rango no puede ir al revés.
+CREATE TABLE note_references (
+  id           INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+  note_id      INTEGER NOT NULL REFERENCES notes (id) ON DELETE CASCADE,
+  book_id      INTEGER NOT NULL REFERENCES books (id),
+  chapter      INTEGER,
+  verse_start  INTEGER,
+  verse_end    INTEGER,
+  CHECK (verse_start IS NULL OR chapter IS NOT NULL),
+  CHECK (verse_end IS NULL OR (verse_start IS NOT NULL AND verse_end >= verse_start))
+) AS NoteReference;
+
+CREATE INDEX idx_note_refs_note ON note_references (note_id);
+-- Para el lector: "¿qué notas tocan este versículo / capítulo?"
+CREATE INDEX idx_note_refs_location ON note_references (book_id, chapter, verse_start);
+
+-- Resaltados: como máximo uno por versículo, por eso verse_id es la clave.
+-- color guarda la clave ('yellow', 'green'...); el tono lo decide el tema.
+CREATE TABLE highlights (
+  verse_id    INTEGER NOT NULL PRIMARY KEY REFERENCES verses (id),
+  color       ENUMNAME(HighlightColor) NOT NULL,
+  created_at  DATETIME NOT NULL
+) AS Highlight;
+
+CREATE INDEX idx_highlights_color ON highlights (color, created_at);
+
+-- Favoritos: un versículo es favorito o no lo es.
+CREATE TABLE favorites (
+  verse_id    INTEGER NOT NULL PRIMARY KEY REFERENCES verses (id),
+  created_at  DATETIME NOT NULL
+) AS Favorite;
+
+CREATE INDEX idx_favorites_created ON favorites (created_at);
+
+-- Peticiones de oración. Si está respondida, debe tener fecha de respuesta.
+CREATE TABLE prayer_requests (
+  id                    INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+  title                 TEXT NOT NULL,
+  description_markdown  TEXT NOT NULL DEFAULT '',
+  status                ENUMNAME(PrayerStatus) NOT NULL,
+  created_at            DATETIME NOT NULL,
+  updated_at            DATETIME NOT NULL,
+  answered_at           DATETIME,
+  answer_note           TEXT,
+  CHECK (
+    (status = 'pending'  AND answered_at IS NULL) OR
+    (status = 'answered' AND answered_at IS NOT NULL)
+  )
+) AS PrayerRequest;
+
+-- Pestañas "Pendientes" / "Respondidas".
+CREATE INDEX idx_prayers_status ON prayer_requests (status, created_at);
+
+-- Referencias bíblicas de una petición (mismas reglas que las notas).
+CREATE TABLE prayer_references (
+  id           INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+  prayer_id    INTEGER NOT NULL REFERENCES prayer_requests (id) ON DELETE CASCADE,
+  book_id      INTEGER NOT NULL REFERENCES books (id),
+  chapter      INTEGER,
+  verse_start  INTEGER,
+  verse_end    INTEGER,
+  CHECK (verse_start IS NULL OR chapter IS NOT NULL),
+  CHECK (verse_end IS NULL OR (verse_start IS NOT NULL AND verse_end >= verse_start))
+) AS PrayerReference;
+
+CREATE INDEX idx_prayer_refs_prayer ON prayer_references (prayer_id);
+CREATE INDEX idx_prayer_refs_location ON prayer_references (book_id, chapter, verse_start);
+
+
+-- Ayunos. Dos tipos:
+--   con duración: planned_days y end_date se fijan al crearlo
+--   abierto:      planned_days NULL; end_date NULL mientras está en curso
+-- Las fechas se guardan como día (sin hora).
+CREATE TABLE fasts (
+  id              INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+  purpose         TEXT NOT NULL,
+  start_date      DATETIME NOT NULL,
+  planned_days    INTEGER,
+  end_date        DATETIME,
+  notes_markdown  TEXT NOT NULL DEFAULT '',
+  -- Día en que se interrumpió (NULL = no se interrumpió).
+  cancelled_at    DATETIME,
+  created_at      DATETIME NOT NULL,
+  updated_at      DATETIME NOT NULL,
+  CHECK (planned_days IS NULL OR planned_days >= 1),
+  CHECK (end_date IS NULL OR end_date >= start_date)
+) AS Fast;
+
+CREATE INDEX IF NOT EXISTS idx_fasts_start ON fasts (start_date);
+
+-- Compromisos del calendario, con recordatorio opcional.
+--   has_time = 0: compromiso de todo el día (el recordatorio usa 8:00 a. m.)
+--   reminder_minutes: minutos antes del compromiso; NULL = sin recordatorio
+CREATE TABLE commitments (
+  id                INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+  title             TEXT NOT NULL,
+  notes             TEXT NOT NULL DEFAULT '',
+  starts_at         DATETIME NOT NULL,
+  has_time          BOOLEAN NOT NULL DEFAULT 0,
+  reminder_minutes  INTEGER,
+  is_done           BOOLEAN NOT NULL DEFAULT 0,
+  created_at        DATETIME NOT NULL,
+  updated_at        DATETIME NOT NULL
+) AS Commitment;
+
+CREATE INDEX IF NOT EXISTS idx_commitments_start ON commitments (starts_at);
+
+-- "Lo que aprendí hoy": una reflexión corta por día (calendario e Inicio).
+-- day se guarda como día (medianoche local), igual que los ayunos.
+CREATE TABLE learnings (
+  id          INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+  day         DATETIME NOT NULL UNIQUE,
+  content     TEXT NOT NULL,
+  created_at  DATETIME NOT NULL,
+  updated_at  DATETIME NOT NULL
+) AS Learning;
+
+-- Libros cargados por el usuario (.md), divididos en capítulos.
+--   last_chapter: posición del último capítulo abierto (para continuar).
+--   updated_at:   última vez que se abrió (orden de la lista).
+CREATE TABLE reading_books (
+  id             INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+  title          TEXT NOT NULL,
+  author         TEXT NOT NULL DEFAULT '',
+  chapter_count  INTEGER NOT NULL,
+  last_chapter   INTEGER NOT NULL DEFAULT 0,
+  created_at     DATETIME NOT NULL,
+  updated_at     DATETIME NOT NULL
+) AS ReadingBook;
+
+-- Capítulos de un libro. read_at = día en que se marcó como leído (NULL =
+-- sin leer); de esas fechas sale la racha del libro. learned = lo que
+-- aprendí en el capítulo (Markdown).
+CREATE TABLE reading_chapters (
+  id          INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+  book_id     INTEGER NOT NULL REFERENCES reading_books (id) ON DELETE CASCADE,
+  position    INTEGER NOT NULL,
+  title       TEXT NOT NULL,
+  content     TEXT NOT NULL,
+  read_at     DATETIME,
+  learned     TEXT NOT NULL DEFAULT '',
+  learned_at  DATETIME,
+  UNIQUE (book_id, position)
+) AS ReadingChapter;
+
+CREATE INDEX IF NOT EXISTS idx_reading_chapters_read
+  ON reading_chapters (book_id, read_at);
+
+
+-- =====================================================================
+--  CONSULTAS CLAVE (las usarán las etapas 2 y 3)
+--  Están aquí para comprobar desde ya que los índices sirven.
+-- =====================================================================
+
+-- Pestaña "Libros": los 66 libros con su número de notas.
+bookSectionsWithNoteCount:
+SELECT s.id AS section_id, b.id AS book_id, b.name AS book_name,
+       b.testament AS testament, COUNT(n.id) AS note_count
+FROM books b
+INNER JOIN sections s ON s.book_id = b.id
+LEFT JOIN notes n ON n.section_id = s.id
+GROUP BY s.id
+ORDER BY b.id;
+
+-- Pestaña "Mis secciones": secciones personalizadas con su número de notas.
+customSectionsWithNoteCount:
+SELECT s.id AS section_id, s.name AS name, s.created_at AS created_at,
+       COUNT(n.id) AS note_count
+FROM sections s
+LEFT JOIN notes n ON n.section_id = s.id
+WHERE s.type = 'custom'
+GROUP BY s.id
+ORDER BY s.name COLLATE NOCASE;
+
+-- Panel del versículo: notas cuyo versículo o rango incluye este versículo.
+notesForVerse:
+SELECT DISTINCT n.* FROM notes n
+INNER JOIN note_references r ON r.note_id = n.id
+WHERE r.book_id = :bookId
+  AND r.chapter = :chapter
+  AND r.verse_start <= :verse
+  AND COALESCE(r.verse_end, r.verse_start) >= :verse
+ORDER BY n.created_at DESC;
+
+-- Lector: qué versículos del capítulo deben mostrar el indicador de nota.
+annotatedVersesInChapter:
+SELECT DISTINCT v.verse FROM verses v
+INNER JOIN note_references r
+  ON r.book_id = v.book_id
+ AND r.chapter = v.chapter
+ AND v.verse BETWEEN r.verse_start AND COALESCE(r.verse_end, r.verse_start)
+WHERE v.book_id = :bookId AND v.chapter = :chapter;

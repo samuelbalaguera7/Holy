@@ -1,0 +1,36 @@
+name: devocionales
+description: Registro de devocionales con la Biblia RV1909, diccionario bíblico y registro de oración.
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.5.0
+
+# Las demás dependencias las agrega el script "preparar" con
+# `flutter pub add`, para instalar siempre versiones actuales y compatibles.
+dependencies:
+  drift: ^2.35.1
+  drift_flutter: ^0.3.1
+  flutter:
+    sdk: flutter
+  flutter_local_notifications: 19.0.0
+  flutter_localizations:
+    sdk: flutter
+  flutter_riverpod: ^3.4.3
+  path_provider: ^2.1.6
+  pdf: ^3.12.0
+  share_plus: ^13.3.1
+  shared_preferences: ^2.5.5
+  timezone: 0.10.0
+
+dev_dependencies:
+  build_runner: ^2.16.1
+  drift_dev: ^2.35.1
+  flutter_launcher_icons: ^0.14.4
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/data/

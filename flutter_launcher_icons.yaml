@@ -1,0 +1,9 @@
+# Configuración de íconos. Se aplica con:  dart run flutter_launcher_icons
+flutter_launcher_icons:
+  android: true
+  ios: true
+  remove_alpha_ios: true
+  image_path: "assets/icon/icon_full.png"
+  # Ícono adaptativo (Android 8+): fondo oscuro + llama dentro de la zona segura.
+  adaptive_icon_background: "#19100B"
+  adaptive_icon_foreground: "assets/icon/icon_foreground.png"

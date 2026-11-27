@@ -1,0 +1,126 @@
+import '../../../models/enums.dart';
+
+-- =====================================================================
+--  CONTENIDO FIJO DE LA APP
+--  Se llena desde assets/data/ en el primer arranque (ContentImportService).
+--  NO forma parte del respaldo del usuario: ya viene incluido en la app.
+-- =====================================================================
+
+-- Libros de la Biblia. El id ES el orden canónico (1 = Génesis ... 66 = Apocalipsis),
+-- por eso no hace falta una columna order_index aparte.
+CREATE TABLE books (
+  id             INTEGER NOT NULL PRIMARY KEY,
+  name           TEXT    NOT NULL,
+  abbreviation   TEXT    NOT NULL,
+  testament      ENUMNAME(Testament) NOT NULL,
+  chapter_count  INTEGER NOT NULL
+) AS Book;
+
+-- Versículos. id estable con formato LLCCCVVV (ver lib/models/verse_id.dart).
+-- El CHECK garantiza que el id siempre coincida con libro/capítulo/versículo.
+CREATE TABLE verses (
+  id        INTEGER NOT NULL PRIMARY KEY,
+  book_id   INTEGER NOT NULL REFERENCES books (id),
+  chapter   INTEGER NOT NULL,
+  verse     INTEGER NOT NULL,
+  content   TEXT    NOT NULL,
+  CHECK (id = book_id * 1000000 + chapter * 1000 + verse)
+) AS Verse;
+
+-- Índice principal de lectura: cargar UN capítulo a la vez (carga perezosa).
+CREATE UNIQUE INDEX idx_verses_location ON verses (book_id, chapter, verse);
+
+-- Diccionario bíblico.
+CREATE TABLE dictionary_entries (
+  id                   INTEGER NOT NULL PRIMARY KEY,
+  spanish_word         TEXT NOT NULL,
+  -- Versión normalizada (minúsculas, sin tildes) SOLO para buscar.
+  -- COLLATE NOCASE permite que LIKE 'abc%' use el índice.
+  spanish_word_search  TEXT NOT NULL COLLATE NOCASE,
+  original_word        TEXT NOT NULL,
+  language             ENUMNAME(OriginalLanguage) NOT NULL,
+  transliteration      TEXT,
+  pronunciation        TEXT,
+  strong_number        TEXT,            -- Ej.: 'H430' (hebreo/arameo), 'G25' (griego)
+  meaning              TEXT NOT NULL,   -- Significado original, breve
+  definition           TEXT             -- Definición ampliada
+) AS DictionaryEntry;
+
+CREATE INDEX idx_dictionary_search ON dictionary_entries (spanish_word_search);
+CREATE INDEX idx_dictionary_strong ON dictionary_entries (strong_number);
+
+-- Relación opcional palabra <-> versículos donde aparece.
+CREATE TABLE dictionary_verse_links (
+  entry_id  INTEGER NOT NULL REFERENCES dictionary_entries (id) ON DELETE CASCADE,
+  verse_id  INTEGER NOT NULL REFERENCES verses (id),
+  PRIMARY KEY (entry_id, verse_id)
+) AS DictionaryVerseLink;
+
+-- Para el panel del versículo: "¿qué palabras del diccionario hay aquí?"
+CREATE INDEX idx_dictionary_links_verse ON dictionary_verse_links (verse_id);
+
+-- Comentario bíblico (Matthew Henry). Contenido fijo: no va al respaldo.
+-- Introducción de cada libro.
+CREATE TABLE commentary_book_intros (
+  book_id  INTEGER NOT NULL PRIMARY KEY REFERENCES books (id),
+  content  TEXT NOT NULL
+) AS CommentaryBookIntro;
+
+-- Resumen de cada capítulo ("Versículos 1-5. La creación...").
+CREATE TABLE commentary_chapters (
+  book_id  INTEGER NOT NULL REFERENCES books (id),
+  chapter  INTEGER NOT NULL,
+  outline  TEXT NOT NULL,
+  PRIMARY KEY (book_id, chapter)
+) AS CommentaryChapter;
+
+-- Comentario por pasaje: rango de versículos dentro de un capítulo.
+CREATE TABLE commentary_sections (
+  id           INTEGER NOT NULL PRIMARY KEY,
+  book_id      INTEGER NOT NULL REFERENCES books (id),
+  chapter      INTEGER NOT NULL,
+  verse_start  INTEGER NOT NULL,
+  verse_end    INTEGER NOT NULL,
+  content      TEXT NOT NULL
+) AS CommentarySection;
+
+-- "¿Qué comentario corresponde a Juan 3:16?" -> búsqueda por rango.
+CREATE INDEX IF NOT EXISTS idx_commentary_location
+  ON commentary_sections (book_id, chapter, verse_start);
+
+-- Metadatos internos (versión del contenido importado, etc.).
+CREATE TABLE app_meta (
+  "key"  TEXT NOT NULL PRIMARY KEY,
+  value  TEXT NOT NULL
+) AS AppMetaEntry;
+
+
+-- =====================================================================
+--  CONSULTAS CON NOMBRE
+--  Drift genera un método Dart por cada una, con tipos verificados
+--  al compilar. Si escribes mal una columna, el proyecto no compila.
+-- =====================================================================
+
+-- Carga perezosa: solo el capítulo visible. Usa idx_verses_location.
+chapterVerses:
+SELECT * FROM verses
+WHERE book_id = :bookId AND chapter = :chapter
+ORDER BY verse;
+
+-- Búsqueda por palabra. Pasa el patrón ya normalizado y con el % al final
+-- desde Dart (ej. 'espiri%'); así SQLite puede usar el índice.
+searchDictionaryByWord:
+SELECT * FROM dictionary_entries
+WHERE spanish_word_search LIKE :pattern
+ORDER BY spanish_word_search
+LIMIT 50;
+
+dictionaryByStrong:
+SELECT * FROM dictionary_entries
+WHERE strong_number = :strongNumber;
+
+dictionaryForVerse:
+SELECT e.* FROM dictionary_entries e
+INNER JOIN dictionary_verse_links l ON l.entry_id = e.id
+WHERE l.verse_id = :verseId
+ORDER BY e.spanish_word_search;
